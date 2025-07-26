@@ -37,7 +37,7 @@ assistant_runnable = FLIGHT_AGENT_PROMPT | llm.bind_tools(tools)
 
 
 
-# Assistant wrapper with retry logic
+
 class Assistant:
     def __init__(self, runnable: Runnable):
         self.run = runnable
@@ -60,24 +60,24 @@ class Assistant:
 
 
 # Build the LangGraph
-builder = StateGraph(State)
-builder.add_node("assistant", Assistant(assistant_runnable))
-builder.add_node("tools", create_tool_node_with_fallback(tools))
+flight_builder = StateGraph(State)
+flight_builder.add_node("assistant", Assistant(assistant_runnable))
+flight_builder.add_node("tools", create_tool_node_with_fallback(tools))
 
-builder.add_edge(START, "assistant")
+flight_builder.add_edge(START, "assistant")
 
 # Direct based on whether tools were requested
-builder.add_conditional_edges(
+flight_builder.add_conditional_edges(
     "assistant",
     tools_condition, 
 )
 
-builder.add_edge("tools", "assistant")
-builder.set_finish_point("assistant")
+flight_builder.add_edge("tools", "assistant")
+flight_builder.set_finish_point("assistant")
 
 # Compile graph
 memory = InMemorySaver()
-part_1_graph = builder.compile(checkpointer=memory)
+part_1_graph = flight_builder.compile(checkpointer=memory)
 
 # Runtime loop
 thread_id = str(uuid.uuid4())
@@ -87,7 +87,7 @@ config = {
     }
 }
 
-_printed = set()
+""" _printed = set()
 print("🛫 Welcome to the Flight Agent! Type 'quit' to exit.\n")
 
 while True:
@@ -105,3 +105,4 @@ while True:
     for event in events:
         print(event)
         print_event(event, _printed)
+ """
