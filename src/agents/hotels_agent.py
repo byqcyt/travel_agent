@@ -18,6 +18,7 @@ from src.tools.hotels_tools import get_hotel_offers ,search_hotels , tavily_sear
 from src.utils.help import *
 from langchain_groq import ChatGroq
 from src.utils.help import ChatOpenRouter
+from agent_utils import Assistant , State
 load_dotenv()
 model_id = os.environ.get("HOTEL_AGENT_MODEL_ID")
 
@@ -26,34 +27,11 @@ tools = [
 ]
  
 
- # Define state
-class State(TypedDict):
-    messages: Annotated[list[AnyMessage], add_messages]
-
 # LLM
 llm = ChatTogether(model_name=model_id , temperature=0.8)
 assistant_runnable = HOTEL_AGENT_PROMPT | llm.bind_tools(tools)
 
 
-class Assistant:
-    def __init__(self, runnable: Runnable):
-        self.run = runnable
-
-    def __call__(self, state: State, config=RunnableConfig):
-        while True:
-            results = self.run.invoke(state)
-
-            # Check if assistant returned valid output
-            if not results.tool_calls and (
-                not results.content
-                or (isinstance(results.content, list) and not results.content[0].get("text"))
-            ):
-                message = state["messages"] + [HumanMessage(content="Respond with a real output")]
-                state = {**state, "messages": message}
-            else:
-                break
-
-        return {"messages": [results]}
     
     
     
