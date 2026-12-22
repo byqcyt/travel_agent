@@ -81,34 +81,33 @@ frontend/
 
 **Requirements**: Python 3.10+, Node.js 18+, npm; [uv](https://github.com/astral-sh/uv) recommended
 
-### 1. Backend
+### 1. Create `.env` (required)
+
+**Create a file named `.env` in the repository root** (`.env` is the config file; `.venv` is the Python virtual environment — do not confuse them). You can copy the template:
 
 ```bash
-# From the repository root
-uv sync
-source .venv/bin/activate
-
-# Start (port 8001, matching the frontend default)
-uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8001
+cp .env.example .env
 ```
 
-### 2. Frontend
+Then open `.env` and **fill in at least these 5 required entries** (put the real value after `=`, without quotes):
 
 ```bash
-cd frontend
-npm install
-npm run dev        # http://localhost:3000
+DEEPSEEK_API_KEY=
+FLIGHT_AGENT_MODEL_ID=deepseek-chat
+HOTEL_AGENT_MODEL_ID=deepseek-chat
+APISH_API_KEY=
+VARIFLIGHT_API_KEY=
 ```
 
-To override the backend URL, create `frontend/.env.local`:
+Optional entries (leave empty to disable the corresponding feature):
 
 ```bash
-NEXT_PUBLIC_API_URL=http://localhost:8001
+AVIATIONSTACK_API_KEY=   # flight status lookup
+TAVILY_API_KEY=          # hotel / destination web search
+FLIGHT_CURRENCY=CNY      # international fare currency
 ```
 
-### 3. Environment Variables
-
-Create `.env` in the repository root (**already in `.gitignore`, never committed**):
+> `.env` is listed in `.gitignore` and is **never committed**. Enter the VariFlight key as the raw `sk-...` string without quotes.
 
 | Variable | Required | Purpose | Where to get it |
 |---|---|---|---|
@@ -121,19 +120,30 @@ Create `.env` in the repository root (**already in `.gitignore`, never committed
 | `TAVILY_API_KEY` | No | Hotel / destination web search | https://tavily.com |
 | `FLIGHT_CURRENCY` | No | International fare currency, defaults to `CNY` | — |
 
-Example `.env`:
+### 2. Backend
 
 ```bash
-DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxx
-FLIGHT_AGENT_MODEL_ID=deepseek-chat
-HOTEL_AGENT_MODEL_ID=deepseek-chat
-APISH_API_KEY=your_apish_key
-VARIFLIGHT_API_KEY=your_variflight_key
-AVIATIONSTACK_API_KEY=your_aviationstack_key
-TAVILY_API_KEY=tvly-xxxxxxxx
+# From the repository root
+uv sync
+source .venv/bin/activate
+
+# Start (port 8001, matching the frontend default)
+uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8001
 ```
 
-> Enter key values without quotes. The VariFlight key is the raw `sk-...` string.
+### 3. Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:3000
+```
+
+To override the backend URL, create `frontend/.env.local`:
+
+```bash
+NEXT_PUBLIC_API_URL=http://localhost:8001
+```
 
 ## API Documentation
 

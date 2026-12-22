@@ -81,34 +81,33 @@ frontend/
 
 **环境要求**：Python 3.10+、Node.js 18+、npm；推荐 [uv](https://github.com/astral-sh/uv)
 
-### 1. 后端
+### 1. 创建 `.env` 配置文件（必做）
+
+**在项目根目录创建名为 `.env` 的文件**（注意：`.env` 是配置文件，`.venv` 是 Python 虚拟环境目录，别写错）。可以直接复制模板：
 
 ```bash
-# 在项目根目录
-uv sync
-source .venv/bin/activate
-
-# 启动（端口 8001，与前端默认配置一致）
-uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8001
+cp .env.example .env
 ```
 
-### 2. 前端
+然后打开 `.env`，**至少填写以下 5 个必填项**（`=` 后面填真实值，不要加引号）：
 
 ```bash
-cd frontend
-npm install
-npm run dev        # http://localhost:3000
+DEEPSEEK_API_KEY=
+FLIGHT_AGENT_MODEL_ID=deepseek-chat
+HOTEL_AGENT_MODEL_ID=deepseek-chat
+APISH_API_KEY=
+VARIFLIGHT_API_KEY=
 ```
 
-如需修改后端地址，在 `frontend/` 下新建 `.env.local`：
+选填项（留空则对应功能不可用）：
 
 ```bash
-NEXT_PUBLIC_API_URL=http://localhost:8001
+AVIATIONSTACK_API_KEY=   # 航班状态查询
+TAVILY_API_KEY=          # 酒店 / 目的地网络搜索
+FLIGHT_CURRENCY=CNY      # 国际机票币种
 ```
 
-### 3. 环境变量
-
-在项目根目录创建 `.env`（**已在 .gitignore 中，不会提交**）：
+> `.env` 已在 `.gitignore` 中，**永远不会提交**。飞友 key 直接填 `sk-` 开头的原始字符串，不要带引号。
 
 | 变量 | 必需 | 用途 | 获取方式 |
 |---|---|---|---|
@@ -121,19 +120,30 @@ NEXT_PUBLIC_API_URL=http://localhost:8001
 | `TAVILY_API_KEY` | 否 | 酒店/目的地网络搜索 | https://tavily.com |
 | `FLIGHT_CURRENCY` | 否 | 国际机票币种，默认 `CNY` | — |
 
-`.env` 示例：
+### 2. 后端
 
 ```bash
-DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxx
-FLIGHT_AGENT_MODEL_ID=deepseek-chat
-HOTEL_AGENT_MODEL_ID=deepseek-chat
-APISH_API_KEY=your_apish_key
-VARIFLIGHT_API_KEY=your_variflight_key
-AVIATIONSTACK_API_KEY=your_aviationstack_key
-TAVILY_API_KEY=tvly-xxxxxxxx
+# 在项目根目录
+uv sync
+source .venv/bin/activate
+
+# 启动（端口 8001，与前端默认配置一致）
+uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8001
 ```
 
-> 填值不要加引号。飞友 key 填 `sk-` 开头的原始字符串即可。
+### 3. 前端
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:3000
+```
+
+如需修改后端地址，在 `frontend/` 下新建 `.env.local`：
+
+```bash
+NEXT_PUBLIC_API_URL=http://localhost:8001
+```
 
 ## API 文档
 
