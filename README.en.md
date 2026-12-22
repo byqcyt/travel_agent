@@ -16,7 +16,7 @@ A multi-agent travel assistant built with FastAPI + LangGraph and a Next.js 14 f
 ## Features
 
 - **Multi-agent orchestration**: A supervisor delegates to flight, hotel, and destination specialists, with a 3-hop limit to avoid loops
-- **Chinese hotel specialist**: Input language is detected automatically — Chinese queries go to a dedicated Chinese hotel agent (CNY default, Chinese OTA sources), English queries go to the English hotel agent. Currency follows the user's input, and prices are clearly labeled as web-search reference rates rather than live quotes
+- **Chinese hotel specialist**: Input language is detected automatically — Chinese queries go to a dedicated Chinese hotel agent (CNY default, Chinese-language web sources prioritized for RMB price figures), English queries go to the English hotel agent. Currency follows the user's input, and prices are clearly labeled as web-search reference rates rather than live quotes
 - **Region-aware flight sources**: Mainland China routes use VariFlight (飞常准) Aviation MCP; international and HK/Macao/Taiwan routes use API.SH (Trip.com). Quotes include tax breakdowns and source notes
 - **Persistent conversations**: SQLite-backed chat history with an independent `thread_id` per agent; conversations survive refreshes and backend restarts
 - **Long-term memory**: Automatically extracts durable facts (name, home city, travel preferences) across sessions, with view/clear APIs

@@ -5,33 +5,27 @@ Every response carries a price credibility note so the agent never presents
 them as real-time booking quotes.
 """
 import os
+import re
 from dotenv import load_dotenv
 from langchain_core.tools import tool
 from langchain_tavily import TavilySearch
 
 load_dotenv()
 
-CN_DOMAINS = [
-    "ctrip.com", "qunar.com", "meituan.com", "dianping.com",
-    "fliggy.com", "agoda.com",
-]
-
 PRICE_NOTE = (
-    "价格说明：以上信息来自中文网络搜索摘要，不是实时房态或实时报价。"
-    "金额以摘要原文币种为准（默认按 CNY 人民币解读，若原文为 USD/美元请如实标注，"
+    "价格说明：以上价格来自中文网络攻略/评测摘要，不是实时房态或实时报价。"
+    "金额以摘要原文币种为准（默认按 CNY 人民币解读，若原文为 USD/美元/HKD 等请如实标注，"
     "不要自行换算成人民币）；最终房价请以携程/去哪儿/美团/酒店官网预订页面为准。"
 )
+
+_PRICE_RE = re.compile(r"(?:¥|￥|人民币|RMB)?\s?\d{2,5}\s?(?:元|/晚|块)")
 
 
 def _tavily_cn(query: str, max_results: int = 6):
     if not os.getenv("TAVILY_API_KEY", "").strip():
         return []
     try:
-        result = TavilySearch(
-            max_results=max_results,
-            topic="general",
-            include_domains=CN_DOMAINS,
-        ).invoke(query)
+        result = TavilySearch(max_results=max_results, topic="general").invoke(query)
     except Exception:
         return []
     if isinstance(result, dict):
@@ -40,11 +34,17 @@ def _tavily_cn(query: str, max_results: int = 6):
 
 
 def _format_rows(rows, limit: int) -> str:
+    # Prefer results that actually contain price figures over "login to see price" pages.
+    rows = sorted(
+        rows,
+        key=lambda r: bool(_PRICE_RE.search((r.get("content") or "") + (r.get("title") or ""))),
+        reverse=True,
+    )
     lines = []
     for i, r in enumerate(rows[:limit], 1):
         title = (r.get("title") or "未命名结果").strip()
         url = r.get("url") or ""
-        content = (r.get("content") or "").strip()[:400]
+        content = (r.get("content") or "").strip()[:550]
         lines.append(f"参考资料 {i}：{title}\n来源：{url}\n摘要：{content}")
     return "\n\n".join(lines)
 
@@ -69,8 +69,8 @@ def search_hotels_cn(
         中文网页搜索摘要 + 价格来源说明（非实时房价）。
     """
     dates = f"，{check_in_date} 入住至 {check_out_date} 退房" if check_in_date and check_out_date else ""
-    currency_word = "人民币" if currency == "CNY" else currency
-    q = f"{city} 酒店推荐 价格 {currency_word} 评分 位置 携程 去哪儿 美团{dates}"
+    currency_word = "元 人民币" if currency == "CNY" else currency
+    q = f"{city} 酒店 价格 多少钱一晚 {currency_word} 推荐 评分 位置{dates}"
     rows = _tavily_cn(q, 8)
     if not rows:
         return f"未搜索到「{city}」的酒店信息，请尝试更具体的城市或区域名称。"
@@ -96,7 +96,8 @@ def get_hotel_offers_cn(
     """
     dates = f"，{check_in_date} 入住至 {check_out_date} 退房" if check_in_date and check_out_date else ""
     budget = f"，预算 {price_range} {currency}" if price_range else ""
-    q = f'"{hotel_name}" 房价 {currency}{budget}{dates} 携程 去哪儿 美团'
+    currency_word = "元 人民币" if currency == "CNY" else currency
+    q = f'"{hotel_name}" 房价 多少钱一晚 {currency_word}{budget}{dates}'
     rows = _tavily_cn(q, 6)
     if not rows:
         return f"未搜索到「{hotel_name}」的报价信息，请核对酒店名称。"
