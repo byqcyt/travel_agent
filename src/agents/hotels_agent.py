@@ -19,6 +19,8 @@ from src.utils.help import *
 from langchain_groq import ChatGroq
 from src.utils.help import ChatOpenRouter
 from src.agents.agent_utils import Assistant , State
+from src.agents.hotels_cn_agent import hotel_cn_graph
+from src.utils.hotel_routing import pick_hotel_agent
 load_dotenv()
 model_id = os.environ.get("HOTEL_AGENT_MODEL_ID")
 
@@ -53,7 +55,13 @@ hotel_graph = hotel_builder.compile()
 
 
 def hotel_node(state: State):
-    results = hotel_graph.invoke({"messages": state["messages"]})
+    query = ""
+    for msg in reversed(state["messages"]):
+        if isinstance(msg, HumanMessage):
+            query = msg.content if isinstance(msg.content, str) else str(msg.content)
+            break
+    graph = hotel_cn_graph if pick_hotel_agent(query) == "hotels_cn" else hotel_graph
+    results = graph.invoke({"messages": state["messages"]})
     content = results["messages"][-1].content or ""
     return Command(
         update={

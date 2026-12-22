@@ -1,6 +1,8 @@
 from fastapi import APIRouter, HTTPException
 from langchain_core.messages import HumanMessage
 from src.agents.hotels_agent import hotel_graph
+from src.agents.hotels_cn_agent import hotel_cn_graph
+from src.utils.hotel_routing import pick_hotel_agent
 from src.agents.agent_utils import State
 from src.utils.conversation_store import store
 from src.utils.memory import remember_async
@@ -28,8 +30,9 @@ async def search_hotels(input:Inputs):
     messages.append(human_message)
 
     state = State(messages=messages)
+    use_cn = pick_hotel_agent(input.query) == "hotels_cn"
     try:
-        result = hotel_graph.invoke(state)
+        result = (hotel_cn_graph if use_cn else hotel_graph).invoke(state)
     except Exception as exc:
         traceback.print_exc()
         raise HTTPException(
@@ -46,7 +49,7 @@ async def search_hotels(input:Inputs):
 
     return {
         "response": response_message.content,
-        "agent_id": "hotel",
+        "agent_id": "hotels_cn" if use_cn else "hotel",
         "thread_id": thread_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "messages_count": len(messages) + 1

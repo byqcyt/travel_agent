@@ -34,7 +34,7 @@ class HotelOffer(BaseModel):
     countryOfResidence: Optional[str] = Field(default=None, description="ISO country code of residence.")
     roomQuantity: int = Field(default=1, description="Number of rooms.")
     priceRange: str = Field(default="200-300", description="Nightly price range, e.g. '200-300'.")
-    currency: str = Field(default="USD", description="ISO 4217 currency code.")
+    currency: str = Field(default="CNY", description="ISO 4217 currency code; default CNY, override when the user asks for another currency.")
 
 
 @tool
