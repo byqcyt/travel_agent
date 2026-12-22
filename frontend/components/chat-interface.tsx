@@ -8,34 +8,24 @@ import { Input } from "@/components/ui/input"
 import { Card } from "@/components/ui/card"
 import { useAgentContext } from "@/contexts/agent-context"
 import { useTravelContext } from "@/contexts/travel-context"
+import { useLanguage } from "@/contexts/language-context"
 import { MessageRenderer } from "@/components/message-renderer"
 import { apiService } from "@/services/api-service"
-import { Send, Loader2 } from "lucide-react"
-import { v4 as uuidv4 } from "uuid";
-
-export function generateThreadId(): string {
-  return uuidv4();
-}
-
-
+import { Send, Loader2, RotateCcw } from "lucide-react"
+import { getThreadId, resetThreadId } from "@/lib/threads"
 
 export function ChatInterface() {
   const [input, setInput] = useState("")
-  const [threadId, setThreadId] = useState<string>("");
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      let saved = localStorage.getItem("thread_id");
-      if (!saved) {
-        saved = generateThreadId();
-        localStorage.setItem("thread_id", saved);
-      }
-      setThreadId(saved);
-    }
-  }, []);
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const { activeAgent, messages, addMessage, isLoading, setIsLoading } = useAgentContext()
+  const { activeAgent, messages, addMessage, clearMessages, isLoading, setIsLoading } = useAgentContext()
   const { preferences } = useTravelContext()
+  const { t } = useLanguage()
+
+  const handleNewChat = () => {
+    if (isLoading) return
+    clearMessages(activeAgent)
+    resetThreadId(activeAgent)
+  }
 
   const currentMessages = messages[activeAgent]
 
@@ -67,7 +57,7 @@ export function ChatInterface() {
         message: userMessage,
         agentType: activeAgent,
         travelPreferences: preferences,
-        thread_id: threadId ,
+        thread_id: getThreadId(activeAgent) || null,
       })
 
       addMessage(activeAgent, {
@@ -78,7 +68,7 @@ export function ChatInterface() {
     } catch (error) {
       console.error("Error sending message:", error)
       addMessage(activeAgent, {
-        content: "Sorry, I encountered an error. Please try again.",
+        content: t("errorMessage"),
         role: "assistant",
         agentType: activeAgent,
       })
@@ -88,14 +78,12 @@ export function ChatInterface() {
   }
 
   const getAgentWelcomeMessage = () => {
-    const welcomeMessages = {
-      team: "Hello! I'm your Travel Team coordinator. I can help you plan your entire trip, coordinate between different services, and answer any travel-related questions. What would you like to explore today?",
-      flights:
-        "Hi there! I'm your Flight Expert. I specialize in finding the best flights, comparing prices, checking schedules, and helping with airline-related questions. Where are you planning to fly?",
-      hotels:
-        "Welcome! I'm your Hotel Specialist. I can help you find the perfect accommodation, compare prices, check amenities, and answer questions about hotels and stays. What kind of accommodation are you looking for?",
+    const keys = {
+      team: "welcomeTeam" as const,
+      flights: "welcomeFlights" as const,
+      hotels: "welcomeHotels" as const,
     }
-    return welcomeMessages[activeAgent]
+    return t(keys[activeAgent])
   }
 
   return (
@@ -104,19 +92,30 @@ export function ChatInterface() {
         <div className="flex items-center justify-between">
           <div className="ml-12 md:ml-0">
             <h2 className="text-lg md:text-xl font-semibold text-gray-900">
-              {activeAgent === "team" && "Travel Team"}
-              {activeAgent === "flights" && "Flight Expert"}
-              {activeAgent === "hotels" && "Hotel Specialist"}
+              {activeAgent === "team" && t("agentTeam")}
+              {activeAgent === "flights" && t("agentFlights")}
+              {activeAgent === "hotels" && t("agentHotels")}
             </h2>
             <p className="text-xs md:text-sm text-gray-600 hidden sm:block">
-              {activeAgent === "team" && "General travel planning and coordination"}
-              {activeAgent === "flights" && "Flight bookings and airline information"}
-              {activeAgent === "hotels" && "Accommodation and hotel bookings"}
+              {activeAgent === "team" && t("agentTeamDesc")}
+              {activeAgent === "flights" && t("agentFlightsDesc")}
+              {activeAgent === "hotels" && t("agentHotelsDesc")}
             </p>
           </div>
           <div className="flex items-center space-x-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleNewChat}
+              disabled={isLoading}
+              title={t("newChat")}
+              className="text-gray-600"
+            >
+              <RotateCcw className="h-4 w-4 mr-1" />
+              <span className="text-xs md:text-sm">{t("newChat")}</span>
+            </Button>
             <div className="h-2 w-2 bg-green-500 rounded-full"></div>
-            <span className="text-xs md:text-sm text-gray-600">Online</span>
+            <span className="text-xs md:text-sm text-gray-600">{t("online")}</span>
           </div>
         </div>
       </div>
@@ -127,65 +126,61 @@ export function ChatInterface() {
           <Card className="bg-white/90 backdrop-blur-sm border-0 shadow-lg">
             <div className="p-4 md:p-6 text-center">
               <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                Welcome to{" "}
+                {t("welcomePrefix")}{" "}
                 {activeAgent === "team"
-                  ? "Travel Team"
+                  ? t("agentTeam")
                   : activeAgent === "flights"
-                    ? "Flight Expert"
-                    : "Hotel Specialist"}
+                    ? t("agentFlights")
+                    : t("agentHotels")}
                 !
               </h3>
               <p className="text-gray-700 mb-4 text-sm">{getAgentWelcomeMessage()}</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
                 {activeAgent === "team" && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Help me plan a 7-day trip to Japan")}>
-                      Plan a trip to Japan
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestTeam1q"))}>
+                      {t("suggestTeam1")}
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setInput("What's the best time to visit Europe?")}
-                    >
-                      Best time to visit Europe
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestTeam2q"))}>
+                      {t("suggestTeam2")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Create an itinerary for Paris")}>
-                      Create Paris itinerary
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestTeam3q"))}>
+                      {t("suggestTeam3")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Budget travel tips")}>
-                      Budget travel tips
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestTeam4q"))}>
+                      {t("suggestTeam4")}
                     </Button>
                   </>
                 )}
                 {activeAgent === "flights" && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Find flights from NYC to London")}>
-                      NYC to London flights
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestFlight1q"))}>
+                      {t("suggestFlight1")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Best time to book flights")}>
-                      When to book flights
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestFlight2q"))}>
+                      {t("suggestFlight2")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Compare airline prices")}>
-                      Compare airline prices
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestFlight3q"))}>
+                      {t("suggestFlight3")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Flight delay compensation")}>
-                      Flight delay help
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestFlight4q"))}>
+                      {t("suggestFlight4")}
                     </Button>
                   </>
                 )}
                 {activeAgent === "hotels" && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Find hotels in Tokyo")}>
-                      Hotels in Tokyo
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestHotel1q"))}>
+                      {t("suggestHotel1")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Best hotel booking sites")}>
-                      Best booking sites
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestHotel2q"))}>
+                      {t("suggestHotel2")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Hotel amenities to look for")}>
-                      Hotel amenities guide
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestHotel3q"))}>
+                      {t("suggestHotel3")}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => setInput("Luxury vs budget hotels")}>
-                      Luxury vs budget
+                    <Button variant="outline" size="sm" onClick={() => setInput(t("suggestHotel4q"))}>
+                      {t("suggestHotel4")}
                     </Button>
                   </>
                 )}
@@ -201,7 +196,7 @@ export function ChatInterface() {
         {isLoading && (
           <div className="flex items-center space-x-2 text-gray-500">
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span className="text-sm">AI is thinking...</span>
+            <span className="text-sm">{t("thinking")}</span>
           </div>
         )}
 
@@ -213,7 +208,7 @@ export function ChatInterface() {
           <Input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={`Ask ${activeAgent === "team" ? "Travel Team" : activeAgent === "flights" ? "Flight Expert" : "Hotel Specialist"} anything...`}
+            placeholder={t("askAnything")}
             className="flex-1 h-12"
             disabled={isLoading}
           />
@@ -222,7 +217,7 @@ export function ChatInterface() {
           </Button>
         </form>
         <p className="text-xs text-gray-500 mt-2 text-center">
-          AI responses may contain inaccuracies. Please verify important information.
+          {t("disclaimer")}
         </p>
       </div>
     </div>

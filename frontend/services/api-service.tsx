@@ -2,7 +2,7 @@ import axios from "axios"
 import type { AgentType, Message } from "@/contexts/agent-context"
 import type { TravelPreferences } from "@/contexts/travel-context"
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001"
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -50,7 +50,7 @@ class ApiService {
           endpoint = "/api/v1/team/search"
           requestData = {
             query: request.message,
-            thread_id : request.thread_id
+            ...(request.thread_id ? { thread_id: request.thread_id } : {})
           }
           break
         case "flights":
@@ -62,7 +62,7 @@ class ApiService {
             //departure_date: request.travelPreferences.departureDate,
             //return_date: request.travelPreferences.endDate,
             //passengers: request.travelPreferences.numGuests,
-            thread_id : request.thread_id 
+            ...(request.thread_id ? { thread_id: request.thread_id } : {}) 
           }
           break
         case "hotels":
@@ -73,7 +73,7 @@ class ApiService {
             //check_in: request.travelPreferences.departureDate,
             //check_out: request.travelPreferences.endDate,
             //guests: request.travelPreferences.numGuests,
-            thread_id : request.thread_id
+            ...(request.thread_id ? { thread_id: request.thread_id } : {})
           }
           break
         default:
@@ -186,6 +186,24 @@ class ApiService {
     } catch (error) {
       console.error("Recommendations error:", error)
       throw new Error("Failed to get travel recommendations")
+    }
+  }
+
+  async getMemories(): Promise<Record<string, string>> {
+    try {
+      const response = await apiClient.get("/api/v1/memory")
+      return response.data.memories || {}
+    } catch (error) {
+      console.error("Memory fetch error:", error)
+      return {}
+    }
+  }
+
+  async clearMemories(): Promise<void> {
+    try {
+      await apiClient.delete("/api/v1/memory")
+    } catch (error) {
+      console.error("Memory clear error:", error)
     }
   }
 

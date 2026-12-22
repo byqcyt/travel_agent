@@ -1,239 +1,388 @@
-from langchain_core.tools import tool
-from typing import Optional, Dict
-import requests
-from dotenv import load_dotenv
-from src.utils.help import get_amadeus_token
+import ast
+import json
+import re
+from datetime import datetime, timezone, timedelta
+from typing import Optional
 
-load_dotenv()
+from langchain_core.tools import tool
+
+from src.utils.api_clients import trip_flights, aviationstack, variflight_flight_prices
+from src.utils.domestic import is_domestic_route, to_city_code
+
+
+_CST = timezone(timedelta(hours=8))
+
+
+DOMESTIC_SOURCE_NOTE = (
+    "Price source note: this is a mainland-China domestic route, so quotes come from "
+    "VariFlight (飞友/飞常准) in CNY — tax = 基建费, oilfee = 燃油费 (null means the source "
+    "did not provide it). Fares are reference quotes; confirm the final price on the "
+    "booking page. Mention this briefly when presenting prices."
+)
+
+INTL_SOURCE_NOTE = (
+    "Price source note: quotes are Trip.com international-site fares ({currency}) "
+    "and may differ from mainland China booking platforms (Ctrip/Qunar/Baidu); "
+    "treat them as a reference and confirm the final price on the booking page. "
+    "Mention this briefly when presenting prices."
+)
+
+
+def _fmt_minutes(minutes) -> str:
+    if not minutes:
+        return "?"
+    return f"{minutes // 60}h{minutes % 60}m"
+
+
+# ---------------------------------------------------------------------------
+# VariFlight (domestic) result helpers
+# ---------------------------------------------------------------------------
+
+_NUM_KEYS = ("price", "lowestPrice", "lowPrice", "minPrice", "ticketPrice",
+             "cabinPrice", "fare", "adultPrice", "amount")
+_NESTED_KEYS = ("cabins", "cabinPrices", "fares", "prices", "discounts", "products", "cabinList")
+
+
+def _to_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value else None
+    if isinstance(value, str):
+        s = value.strip().replace(",", "")
+        try:
+            return float(s) if s else None
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_rows(raw: str):
+    """Parse the tool text (JSON or Python-repr payload) into flight dicts."""
+    text = (raw or "").strip()
+    # MCP returns "Flight prices: {...}" — a Python repr, not strict JSON.
+    body = text.split(":", 1)[1].strip() if text.lower().startswith("flight prices:") else text
+    if not body:
+        return None
+
+    data = None
+    for parser in (json.loads, ast.literal_eval, _loads_relaxed):
+        try:
+            data = parser(body)
+            break
+        except (ValueError, SyntaxError, TypeError):
+            continue
+    if data is None:
+        return None
+    if isinstance(data, list):
+        data = {"data": data}
+
+    rows = data if isinstance(data, list) else data.get("data") or data.get("flights")
+    if isinstance(data, dict) and rows is None:
+        for key in ("list", "items", "result", "records", "flightList"):
+            v = data.get(key)
+            if isinstance(v, list):
+                rows = v
+                break
+    if not isinstance(rows, list) or not rows:
+        return None
+    rows = [r for r in rows if isinstance(r, dict)]
+    return rows or None
+
+
+def _loads_relaxed(text: str):
+    """Last-resort parser: force double quotes on keys/strings via ast after regex."""
+    fixed = re.sub(r"(?<=[{,])\s*'([^']+)'\s*:", r' "\1":', text)
+    fixed = fixed.replace("'", '"')
+    return json.loads(fixed)
+
+
+def _row_price(row: dict):
+    for k in _NUM_KEYS:
+        n = _to_number(row.get(k))
+        if n:
+            return n
+    for k in _NESTED_KEYS:
+        v = row.get(k)
+        if isinstance(v, list):
+            candidates = []
+            for c in v:
+                if not isinstance(c, dict):
+                    continue
+                for kk in _NUM_KEYS:
+                    n = _to_number(c.get(kk))
+                    if n:
+                        candidates.append(n)
+                        break
+            if candidates:
+                return min(candidates)
+    return None
+
+
+def _cheapest_cabin(row: dict):
+    """Lowest current fare across cabins (prefers economy when both exist)."""
+    cabins = row.get("cabins") or row.get("cabinPrices") or []
+    cands = []
+    for c in cabins:
+        if not isinstance(c, dict):
+            continue
+        price = _to_number(c.get("price"))
+        if not price:
+            continue
+        cands.append({
+            "price": price,
+            "orig": _to_number(c.get("stprice")),
+            "discount": c.get("discount"),
+            "name": c.get("classname") or c.get("cabinclass") or "Cabin",
+            "seats": c.get("seatnum"),
+        })
+    if not cands:
+        return None
+    econ = [c for c in cands if "经济" in str(c["name"]) or str(c["name"]).upper() == "Y"]
+    pool = econ or cands
+    return min(pool, key=lambda c: c["price"])
+
+
+def _ts_to_hhmm(value):
+    if value in (None, ""):
+        return None
+    num = _to_number(value)
+    if num and num > 1_000_000_000:
+        try:
+            return datetime.fromtimestamp(int(num), _CST).strftime("%H:%M")
+        except (OverflowError, OSError, ValueError):
+            pass
+    s = str(value)
+    return s[-5:] if len(s) >= 5 else s
+
+
+def _pick(row: dict, *names):
+    for n in names:
+        v = row.get(n)
+        if v not in (None, "", [], {}):
+            return v
+    return None
+
+
+def _sort_key(row: dict):
+    cab = _cheapest_cabin(row)
+    return (cab or {}).get("price") or _row_price(row) or float("inf")
+
+
+def _format_variflight_rows(rows, limit: int = 3) -> list[str]:
+    rows = sorted(rows, key=_sort_key)[:limit]
+    lines = []
+    for i, row in enumerate(rows, 1):
+        fno = _pick(row, "flightno", "flightNo", "flight_no", "flightNumber", "fnum",
+                    "flight", "flightCode", "no") or "N/A"
+        airline = _pick(row, "airlineAbbrev", "airline", "airlineName", "company") or "Unknown"
+        full_airline = _pick(row, "airline")
+        aircraft = _pick(row, "genericNameZh", "generic", "aircraft", "aircraftType")
+        dep_code = _pick(row, "flightdepcode", "depcode", "dep")
+        arr_code = _pick(row, "flightarrcode", "arrcode", "arr")
+        dep_apt = _pick(row, "depaptcname", "depairport")
+        arr_apt = _pick(row, "arraptcname", "arrairport")
+        dep_t = _ts_to_hhmm(_pick(row, "flightdeptimeplandate", "depTime", "departureTime", "std"))
+        arr_t = _ts_to_hhmm(_pick(row, "flightarrtimeplandate", "arrTime", "arrivalTime", "sta"))
+        dep_term = _pick(row, "flighthterminal", "depTerminal")
+        arr_term = _pick(row, "flightterminal", "arrTerminal")
+        stopflag = _pick(row, "stopflag")
+        tax = _pick(row, "tax", "airportTax")
+        oilfee = _pick(row, "oilfee", "fuelFee", "oilFee")
+
+        cab = _cheapest_cabin(row)
+        price = (cab or {}).get("price") or _row_price(row)
+
+        parts = [f"Flight {i}:"]
+        parts.append(f"• Airline: {airline}" + (f" ({full_airline})" if full_airline and full_airline != airline else ""))
+        parts.append(f"• Flight Number: {fno}")
+        if dep_code or arr_code:
+            route = f"{dep_apt or ''}({dep_code or '?'})" + (f" {dep_term}" if dep_term else "")
+            route += f" → {arr_apt or ''}({arr_code or '?'})" + (f" {arr_term}" if arr_term else "")
+            parts.append(f"• Route: {route}")
+        if dep_t or arr_t:
+            parts.append(f"• Times: {dep_t or '?'} → {arr_t or '?'}")
+        if aircraft:
+            parts.append(f"• Aircraft: {aircraft}")
+        if stopflag is not None:
+            parts.append(f"• Stops: {stopflag}")
+        if cab:
+            price_line = f"• Price: {cab['price']:g} CNY ({cab['name']}"
+            if cab.get("orig") and cab["orig"] > cab["price"]:
+                price_line += f", 原价 {cab['orig']:g}"
+            if cab.get("discount"):
+                try:
+                    price_line += f", {float(cab['discount']) * 10:g}折"
+                except (TypeError, ValueError):
+                    pass
+            if cab.get("seats") is not None:
+                price_line += f", 余 {cab['seats']} 座"
+            price_line += ")"
+            parts.append(price_line)
+        elif price:
+            parts.append(f"• Price: {price:g} CNY")
+        fees = []
+        if tax not in (None, ""):
+            fees.append(f"基建费 {tax} CNY")
+        if oilfee not in (None, ""):
+            fees.append(f"燃油费 {oilfee} CNY")
+        if fees:
+            parts.append("• Fees: " + ", ".join(fees) + " (not included in fare)")
+        lines.append("\n".join(parts))
+    return lines
+
+
+def _search_domestic(origin: str, dest: str, departure_date: str) -> str:
+    dep_city = to_city_code(origin)
+    arr_city = to_city_code(dest)
+    try:
+        raw = variflight_flight_prices(dep_city, arr_city, departure_date)
+    except Exception as e:
+        return f"Error searching domestic flights (VariFlight): {e}"
+    if not raw:
+        return "No flights found for the given criteria."
+
+    rows = _extract_rows(raw)
+    header = (
+        f"Domestic route (mainland China): {dep_city} → {arr_city} on {departure_date}\n"
+        "Data source: VariFlight (飞友/飞常准) getFlightPriceByCities, prices in CNY.\n"
+    )
+    if rows:
+        body = "\n\n".join(_format_variflight_rows(rows, limit=3))
+        return f"{header}\n{body}\n\n{DOMESTIC_SOURCE_NOTE}"
+    # Unrecognized payload shape: hand the raw text to the agent, with a field legend.
+    return (
+        f"{header}"
+        "Field legend: airline = 航司中文全称, airlineAbbrev = 航司简称, "
+        "tax = 基建费(CNY), oilfee = 燃油费(CNY), null = source has no data.\n\n"
+        f"{raw[:6000]}\n\n{DOMESTIC_SOURCE_NOTE}"
+    )
 
 
 @tool
 def search_flight(
-    originLocationCode: str,  # e.g., "ALG"
-    destinationLocationCode: str,  # e.g., "IST"
-    departureDate: str,  # format: YYYY-MM-DD
-    returnDate: Optional[str] = None,  # optional return date
+    originLocationCode: str,
+    destinationLocationCode: str,
+    departureDate: str,
+    returnDate: Optional[str] = None,
     adults: int = 1,
-    travelClass: Optional[str] = None  # e.g., ECONOMY, BUSINESS
+    travelClass: Optional[str] = None,
 ) -> str:
-    """
-    Search for available flights between two cities using the Amadeus API.
-    
+    """Search real flights with prices between two airports/cities.
+
     Required:
-    - originLocationCode: The IATA code of the departure airport.
-    - destinationLocationCode: The IATA code of the arrival airport.
-    - departureDate: The date of departure (YYYY-MM-DD).
-    
+    - originLocationCode: departure IATA code, e.g. "PEK"
+    - destinationLocationCode: arrival IATA code, e.g. "NRT"
+    - departureDate: YYYY-MM-DD
+
     Optional:
-    - returnDate: The return date for round trip (YYYY-MM-DD).
-    - adults: Number of adult passengers.
-    - travelClass: Desired travel class (ECONOMY, BUSINESS, FIRST).
-    
-    Returns:
-    Top 3 available flight options with price, time, stops, and airline info.
+    - returnDate: ignored (one-way per call; call again for return date)
+    - adults: number of adults
+    - travelClass: cabin hint
+
+    Data source is picked automatically: mainland-China domestic routes use
+    VariFlight (飞友/飞常准), international / HK-Macao-Taiwan routes use Trip.com (API.SH).
+    Returns top 3 options with airline, times, stops and real price.
     """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v2/shopping/flight-offers"
-    params: Dict[str, str | int | float] = {
-        "originLocationCode": originLocationCode,
-        "destinationLocationCode": destinationLocationCode,
-        "departureDate": departureDate,
-        "adults": adults,
-    }
-    if returnDate:
-        params["returnDate"] = returnDate
-    if travelClass:
-        params["travelClass"] = travelClass
+    if is_domestic_route(originLocationCode, destinationLocationCode):
+        return _search_domestic(originLocationCode, destinationLocationCode, departureDate)
 
-    headers = {"Authorization": f"Bearer {token}"}
-    response = requests.get(url, params=params, headers=headers)
-    response.raise_for_status()
+    try:
+        data = trip_flights(
+            originLocationCode, destinationLocationCode, departureDate,
+            adults=adults, sort="cheapest", limit=10,
+        )
+    except Exception as e:
+        return f"Error searching flights: {e}"
 
-    data = response.json()
-    if not data.get("data"):
+    flights = data.get("flights") or []
+    if not flights:
         return "No flights found for the given criteria."
 
-    results = []
-    for i, offer in enumerate(data["data"][:3], start=1):
-        itinerary = offer["itineraries"][0]
-        segments = itinerary["segments"]
-        departure = segments[0]["departure"]
-        arrival = segments[-1]["arrival"]
-        airline = segments[0]["carrierCode"]
-        duration = itinerary["duration"]
-        stops = len(segments) - 1
-        price = offer["price"]["total"]
-        currency = offer["price"]["currency"]
-        flight_numbers = ", ".join(
-            f"{seg['carrierCode']}{seg['number']}" for seg in segments
-        )
-        results.append(
+    lines = []
+    for i, f in enumerate(flights[:3], 1):
+        seg = (f.get("segments") or [{}])[0]
+        airline = ", ".join(f.get("airlines") or []) or seg.get("airline") or "Unknown"
+        currency = f.get("currency", "CNY")
+        price = f.get("price")
+        taxes = f.get("taxes")
+        price_text = f"{price} {currency}"
+        if taxes is not None:
+            price_text += f" (taxes included: {taxes} {currency})"
+        lines.append(
             f"Flight {i}:\n"
-            f"• Flight Number(s): {flight_numbers}\n"
-            f"• From {departure['iataCode']} at {departure['at']}\n"
-            f"• To {arrival['iataCode']} at {arrival['at']}\n"
             f"• Airline: {airline}\n"
-            f"• Duration: {duration}\n"
-            f"• Stops: {stops}\n"
-            f"• Price: {price} {currency}\n"
+            f"• Flight Number: {seg.get('flight_number', 'N/A')}\n"
+            f"• From {f.get('from')} at {f.get('departure')}\n"
+            f"• To {f.get('to')} at {f.get('arrival')}\n"
+            f"• Duration: {_fmt_minutes(f.get('duration_min'))}\n"
+            f"• Stops: {f.get('stops', 0)}\n"
+            f"• Price: {price_text}\n"
+            f"• Booking: {data.get('url', '')}"
         )
-
-    return "\n".join(results)
+    currency = flights[0].get("currency", "CNY")
+    lines.append(INTL_SOURCE_NOTE.format(currency=currency))
+    return "\n".join(lines)
 
 
 @tool
 def get_nearby_airports(
     latitude: float,
     longitude: float,
-    radius: Optional[int] = 100
+    radius: Optional[int] = 100,
 ) -> str:
-    """
-    Find airports near a given location (based on latitude and longitude).
-    
-    Required:
-    - latitude: Latitude coordinate.
-    - longitude: Longitude coordinate.
-    
-    Optional:
-    - radius: Search radius in kilometers (default is 100km).
-    
-    Returns:
-    A list of nearby airport IATA codes, names, and distance.
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v1/reference-data/locations/airports"
-    headers = {"Authorization": f"Bearer {token}"}
-    params = {"latitude": latitude, "longitude": longitude, "radius": radius}
-
-    response = requests.get(url, headers=headers, params=params)
-    response.raise_for_status()
-    data = response.json()
-
-    if not data.get("data"):
-        return "No airports found near the provided coordinates."
-
-    results = []
-    for loc in data["data"]:
-        code = loc.get("iataCode", "N/A")
-        name = loc.get("name", "Unknown")
-        distance = loc.get("distance", {}).get("value", "N/A")
-        unit = loc.get("distance", {}).get("unit", "KM")
-        results.append(f"• {code} - {name} ({distance} {unit})")
-
-    return "\n".join(results)
+    """Find airports near coordinates. Currently unavailable on the free data plan."""
+    return (
+        "Nearby-airport lookup is unavailable on the current free API plan. "
+        "Use a known IATA code with search_flight instead, or ask the user "
+        "for the nearest airport they know."
+    )
 
 
 @tool
 def get_airport_name_from_iata(iata_code: str) -> str:
-    """
-    Retrieve airport name and location using its IATA code.
-    
-    Required:
-    - iata_code: 3-letter IATA airport code (e.g., CDG, JFK).
-    
-    Returns:
-    Full airport name and location (city and country).
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v1/reference-data/locations"
-    params = {"keyword": iata_code, "subType": "AIRPORT"}
-    headers = {"Authorization": f"Bearer {token}"}
-
-    response = requests.get(url, headers=headers, params=params)
-    response.raise_for_status()
-    data = response.json()
-
-    if not data.get("data"):
-        return f"No information found for IATA code: {iata_code}"
-
-    loc = data["data"][0]
-    name = loc.get("name", "Unknown")
-    city = loc.get("address", {}).get("cityName", "Unknown")
-    country = loc.get("address", {}).get("countryName", "Unknown")
-    return f"{iata_code.upper()} - {name}, {city}, {country}"
+    """Look up an airport name by IATA code. Currently unavailable on the free plan."""
+    return (
+        f"Airport name lookup for {iata_code.upper()} is unavailable on the "
+        "current free API plan. Use the IATA code directly with search_flight."
+    )
 
 
 @tool
 def check_flight_status(flight_number: str, scheduled_date: str) -> str:
-    """
-    Check the status of a specific flight on a given date.
-    
-    Required:
-    - flight_number: Airline + flight number (e.g., TK652).
-    - scheduled_date: Date in YYYY-MM-DD format.
-    
-    Returns:
-    Flight's departure and arrival details.
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v2/schedule/flights"
-    headers = {"Authorization": f"Bearer {token}"}
-    params = {
-        "carrierCode": flight_number[:2],
-        "flightNumber": flight_number[2:],
-        "scheduledDepartureDate": scheduled_date,
-    }
+    """Check real-time flight status by flight number and date (Aviationstack)."""
+    try:
+        data = aviationstack("flights", {
+            "flight_iata": flight_number.upper(),
+            "flight_date": scheduled_date,
+        })
+    except Exception as e:
+        return f"Error fetching flight status: {e}"
 
-    response = requests.get(url, headers=headers, params=params)
-    response.raise_for_status()
-    data = response.json()
-
-    if not data.get("data"):
+    rows = data.get("data") or []
+    if not rows:
         return f"No status found for flight {flight_number} on {scheduled_date}."
 
-    flights = data["data"]
-    result = []
-
-    for flight in flights[:1]:
-        flight_points = flight.get("flightPoints", [])
-        if len(flight_points) < 2:
-            continue
-
-        dep = flight_points[0]
-        arr = flight_points[1]
-
-        dep_code = dep.get("iataCode", "Unknown")
-        arr_code = arr.get("iataCode", "Unknown")
-
-        dep_time = dep.get("departure", {}).get("timings", [{}])[0].get("value", "Unknown")
-        arr_time = arr.get("arrival", {}).get("timings", [{}])[0].get("value", "Unknown")
-
-        result.append(
-            f"Flight {flight_number} on {scheduled_date}:\n"
-            f"• Departure: {dep_code} at {dep_time}\n"
-            f"• Arrival: {arr_code} at {arr_time}"
-        )
-
-    return "\n".join(result) if result else f"Incomplete data for {flight_number}."
+    f = rows[0]
+    dep = f.get("departure") or {}
+    arr = f.get("arrival") or {}
+    return (
+        f"Flight {flight_number} on {scheduled_date}:\n"
+        f"• Status: {f.get('flight_status', 'Unknown')}\n"
+        f"• Airline: {(f.get('airline') or {}).get('name', 'Unknown')}\n"
+        f"• Departure: {dep.get('iata_code') or dep.get('airport')} at {dep.get('scheduled')}\n"
+        f"• Arrival: {arr.get('iata_code') or arr.get('airport')} at {arr.get('scheduled')}\n"
+        f"• Terminal/Gate: {dep.get('terminal')} / {dep.get('gate')}"
+    )
 
 
 @tool
-def get_checkin_links(airline_code: str) -> str:
-    """
-    Get the official check-in URL for a specific airline.
-    
-    Required:
-    - airline_code: 2-letter airline IATA code (e.g., TK, AF).
-    
-    Returns:
-    Direct link to the airline's check-in page.
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v2/reference-data/urls/checkin-links"
-    headers = {"Authorization": f"Bearer {token}"}
-    params = {"airlineCode": airline_code}
-
-    try:
-        response = requests.get(url, headers=headers, params=params)
-        response.raise_for_status()
-        data = response.json()
-
-        if not data.get("data"):
-            return f"No check-in link found for airline: {airline_code.upper()}"
-
-        return data["data"][0].get("href", f"No link available for {airline_code.upper()}")
-    except requests.exceptions.RequestException as e:
-        return f"Error fetching check-in link: {str(e)}"
+def get_checkin_links(airlineCode: str, language: Optional[str] = "en-GB") -> str:
+    """Check-in link lookup. No free public API provides direct check-in deep links."""
+    return (
+        f"No free public API provides direct check-in deep links for "
+        f"{airlineCode.upper()}. Please check in on the airline's official website."
+    )
 
 
 @tool
@@ -245,119 +394,65 @@ def book_flight_manually(
     adults: int = 1,
     travelClass: Optional[str] = None,
 ) -> str:
+    """Get one real-priced flight option for manual booking.
+
+    Data source is picked automatically: mainland-China domestic routes use
+    VariFlight (飞友/飞常准), others use Trip.com. This tool does NOT book.
     """
-    This tool provides flight details for manual booking (not real-time booking).
-    
-    Required:
-    - originLocationCode: IATA code of departure airport.
-    - destinationLocationCode: IATA code of destination airport.
-    - departureDate: Flight departure date.
-    
-    Optional:
-    - returnDate: Return trip date.
-    - adults: Number of passengers.
-    - travelClass: ECONOMY, BUSINESS, etc.
-    
-    Returns:
-    A single recommended flight with info for manual booking.
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v2/shopping/flight-offers"
-    params = {
-        "originLocationCode": originLocationCode,
-        "destinationLocationCode": destinationLocationCode,
-        "departureDate": departureDate,
-        "adults": adults,
-    }
-
-    if returnDate:
-        params["returnDate"] = returnDate
-    if travelClass:
-        params["travelClass"] = travelClass
-
-    headers = {"Authorization": f"Bearer {token}"}
-    response = requests.get(url, params=params, headers=headers)
-    response.raise_for_status()
-
-    data = response.json()
-    if not data.get("data"):
-        return "No flights found for the given criteria."
-
-    offer = data["data"][0]
-    itinerary = offer["itineraries"][0]
-    segments = itinerary["segments"]
-    departure = segments[0]["departure"]
-    arrival = segments[-1]["arrival"]
-    airline = segments[0]["carrierCode"]
-    flight_number = segments[0]["number"]
-    duration = itinerary["duration"]
-    stops = len(segments) - 1
-    price = offer["price"]["total"]
-    currency = offer["price"]["currency"]
-
-    return (
-        "⚠️ This tool does not support live booking.\n"
-        "Here is the flight info for manual booking:\n\n"
-        f"• From: {departure['iataCode']} at {departure['at']}\n"
-        f"• To: {arrival['iataCode']} at {arrival['at']}\n"
-        f"• Airline: {airline}\n"
-        f"• Flight Number: {airline}{flight_number}\n"
-        f"• Duration: {duration}\n"
-        f"• Stops: {stops}\n"
-        f"• Price: {price} {currency}"
-    )
-    
-from langchain_core.tools import tool
-import requests
-from typing import Optional
-from src.utils.help import get_amadeus_token
-
-@tool
-def get_checkin_links(
-    airlineCode: str,  # e.g., "BA", "AF", "1X"
-    language: Optional[str] = "en-GB"  # e.g., "EN", "en-GB"
-) -> str:
-    """
-    Get online check-in links (web and mobile) for a specific airline using its IATA or ICAO code.
-
-    Required:
-    - airlineCode: 2-letter or 3-letter airline code (e.g., BA, AF, TK).
-
-    Optional:
-    - language: Language code for the check-in page, e.g., "EN", "en-GB". Defaults to "en-GB".
-
-    Returns:
-    Direct check-in URLs (web & mobile) for the airline, or an appropriate message if unavailable.
-    """
-    token = get_amadeus_token()
-    url = "https://test.api.amadeus.com/v2/reference-data/urls/checkin-links"
-    headers = {"Authorization": f"Bearer {token}"}
-    params = {
-        "airlineCode": airlineCode,
-        "language": language
-    }
+    if is_domestic_route(originLocationCode, destinationLocationCode):
+        dep_city = to_city_code(originLocationCode)
+        arr_city = to_city_code(destinationLocationCode)
+        try:
+            raw = variflight_flight_prices(dep_city, arr_city, departureDate)
+        except Exception as e:
+            return f"Error fetching domestic flight info (VariFlight): {e}"
+        rows = _extract_rows(raw)
+        if not rows:
+            return (
+                f"This tool does not support live booking.\n"
+                f"Domestic route {dep_city} → {arr_city} on {departureDate}: no parsed quote.\n"
+                f"Raw VariFlight data:\n{raw[:2000]}"
+            )
+        body = "\n".join(_format_variflight_rows(rows, limit=1))
+        return (
+            "This tool does not support live booking.\n"
+            "Real flight info for manual booking:\n\n"
+            f"{body}\n"
+            "• Booking: search this flight number on Ctrip/Qunar or the airline's site "
+            "(domestic quotes carry no booking URL).\n\n"
+            f"{DOMESTIC_SOURCE_NOTE}"
+        )
 
     try:
-        response = requests.get(url, headers=headers, params=params)
-        response.raise_for_status()
-        data = response.json()
+        data = trip_flights(
+            originLocationCode, destinationLocationCode, departureDate,
+            adults=adults, sort="cheapest", limit=3,
+        )
+    except Exception as e:
+        return f"Error fetching flight info: {e}"
 
-        if not data.get("data"):
-            return f"No check-in links found for airline: {airlineCode.upper()}"
+    flights = data.get("flights") or []
+    if not flights:
+        return "No flights found for the given criteria."
 
-        links = []
-        for entry in data["data"]:
-            channel = entry.get("channel", "Unknown")
-            href = entry.get("href", "No URL")
-            links.append(f"• {channel} Check-in: {href}")
-
-        return f"✈️ Online Check-in Links for {airlineCode.upper()}:\n" + "\n".join(links)
-
-    except requests.exceptions.RequestException as e:
-        return f"❌ Error fetching check-in link: {str(e)}"
-
-
-
-result = get_checkin_links.invoke({"airlineCode" : "BA", "language" :"EN"})
-
-
+    f = flights[0]
+    seg = (f.get("segments") or [{}])[0]
+    airline = ", ".join(f.get("airlines") or []) or seg.get("airline") or "Unknown"
+    currency = f.get("currency", "CNY")
+    taxes = f.get("taxes")
+    price_text = f"{f.get('price')} {currency}"
+    if taxes is not None:
+        price_text += f" (taxes included: {taxes} {currency})"
+    return (
+        "This tool does not support live booking.\n"
+        "Real flight info for manual booking:\n\n"
+        f"• Airline: {airline}\n"
+        f"• Flight Number: {seg.get('flight_number', 'N/A')}\n"
+        f"• From: {f.get('from')} at {f.get('departure')}\n"
+        f"• To: {f.get('to')} at {f.get('arrival')}\n"
+        f"• Duration: {_fmt_minutes(f.get('duration_min'))}\n"
+        f"• Stops: {f.get('stops', 0)}\n"
+        f"• Price: {price_text}\n"
+        f"• Booking: {data.get('url', '')}\n\n"
+        f"{INTL_SOURCE_NOTE.format(currency=currency)}"
+    )

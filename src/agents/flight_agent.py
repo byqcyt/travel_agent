@@ -12,7 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import tools_condition, ToolNode
 from langgraph.types import Command
-from langchain_together import ChatTogether
+from src.utils.help import ChatDeepSeek
 from src.prompts.agents_prompts import FLIGHT_AGENT_PROMPT
 from src.tools.search_flights import get_airport_name_from_iata , get_nearby_airports ,search_flight , book_flight_manually,get_checkin_links,check_flight_status 
 from src.utils.help import *
@@ -28,7 +28,7 @@ tools = [
 
 
 
-llm = ChatTogether(model_name=model_id , temperature=0.8 , max_tokens=8000)
+llm = ChatDeepSeek(model=model_id , temperature=0.8 , max_tokens=8000)
 assistant_runnable = FLIGHT_AGENT_PROMPT | llm.bind_tools(tools)
 
 flight_builder = StateGraph(State)
@@ -45,23 +45,16 @@ flight_builder.add_conditional_edges(
 flight_builder.add_edge("tools", "assistant")
 flight_builder.set_finish_point("assistant")
 
-memory = InMemorySaver()
-flight_graph = flight_builder.compile(checkpointer=memory)
-
-thread_id = str(uuid.uuid4())
-config = {
-    "configurable": {
-        "thread_id": thread_id
-    }
-}
+flight_graph = flight_builder.compile()
 
 
 def flight_node(state:State) : 
-    results = flight_graph.invoke(state ) 
+    results = flight_graph.invoke({"messages": state["messages"]})
+    content = results["messages"][-1].content or ""
     return Command(
         update={
-            "messages" : state["messages"] + [
-                AIMessage(content=results["messages"][-1].content , name="flight_node")
+            "messages": [
+                AIMessage(content=content, name="flight_node")
             ]
         } , 
         goto="supervisor"

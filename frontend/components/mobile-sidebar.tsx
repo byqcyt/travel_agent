@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/card"
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet"
 import { useAgentContext, type AgentType } from "@/contexts/agent-context"
 import { useTravelContext } from "@/contexts/travel-context"
+import { useLanguage } from "@/contexts/language-context"
 import { Plane, Hotel, Users, Settings, MessageCircle, MapPin, Menu } from "lucide-react"
 
 interface MobileSidebarProps {
@@ -15,21 +16,21 @@ interface MobileSidebarProps {
 
 const agentConfig = {
   team: {
-    name: "Travel Team",
+    nameKey: "agentTeam" as const,
     icon: Users,
-    description: "General travel planning",
+    descriptionKey: "agentTeamDesc" as const,
     color: "bg-blue-500",
   },
   flights: {
-    name: "Flight Expert",
+    nameKey: "agentFlights" as const,
     icon: Plane,
-    description: "Flight bookings",
+    descriptionKey: "agentFlightsDesc" as const,
     color: "bg-green-500",
   },
   hotels: {
-    name: "Hotel Specialist",
+    nameKey: "agentHotels" as const,
     icon: Hotel,
-    description: "Hotel bookings",
+    descriptionKey: "agentHotelsDesc" as const,
     color: "bg-purple-500",
   },
 }
@@ -38,6 +39,7 @@ export function MobileSidebar({ activeView, setActiveView }: MobileSidebarProps)
   const [isOpen, setIsOpen] = useState(false)
   const { activeAgent, setActiveAgent, messages, clearMessages } = useAgentContext()
   const { preferences } = useTravelContext()
+  const { t } = useLanguage()
 
   const handleAgentSwitch = (agent: AgentType) => {
     setActiveAgent(agent)
@@ -51,22 +53,22 @@ export function MobileSidebar({ activeView, setActiveView }: MobileSidebarProps)
       <div className="p-4 border-b border-gray-200">
         <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
           <MapPin className="h-5 w-5 text-blue-500" />
-          TravelAI
+          {t("appName")}
         </h1>
-        <p className="text-xs text-gray-600 mt-1">Your AI Travel Assistant</p>
+        <p className="text-xs text-gray-600 mt-1">{t("appSubtitle")}</p>
       </div>
 
       {/* Travel Summary */}
       {preferences.destination && (
         <div className="p-3 border-b border-gray-200">
           <Card className="p-3 bg-blue-50/80 backdrop-blur-sm">
-            <h3 className="font-semibold text-sm text-blue-900">Current Trip</h3>
+            <h3 className="font-semibold text-sm text-blue-900">{t("currentTrip")}</h3>
             <p className="text-sm text-blue-700 truncate">{preferences.destination}</p>
             <div className="flex justify-between text-xs text-blue-600 mt-1">
               <span>
-                {preferences.departureDate ? new Date(preferences.departureDate).toLocaleDateString() : "No date"}
+                {preferences.departureDate ? new Date(preferences.departureDate).toLocaleDateString() : t("noDate")}
               </span>
-              <span>{preferences.numGuests} guests</span>
+              <span>{preferences.numGuests} {t("guests")}</span>
             </div>
           </Card>
         </div>
@@ -84,7 +86,7 @@ export function MobileSidebar({ activeView, setActiveView }: MobileSidebarProps)
             }}
           >
             <MessageCircle className="h-4 w-4 mr-2" />
-            Chat
+            {t("chat")}
           </Button>
           <Button
             variant={activeView === "settings" ? "default" : "ghost"}
@@ -95,14 +97,14 @@ export function MobileSidebar({ activeView, setActiveView }: MobileSidebarProps)
             }}
           >
             <Settings className="h-4 w-4 mr-2" />
-            Settings
+            {t("travelSettings")}
           </Button>
         </div>
       </div>
 
       {/* Agents */}
       <div className="flex-1 p-3">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">AI Agents</h3>
+        <h3 className="text-sm font-semibold text-gray-700 mb-3">{t("aiAgents")}</h3>
         <div className="space-y-2">
           {Object.entries(agentConfig).map(([key, config]) => {
             const agentKey = key as AgentType
@@ -120,8 +122,8 @@ export function MobileSidebar({ activeView, setActiveView }: MobileSidebarProps)
                     <Icon className="h-3 w-3 text-white" />
                   </div>
                   <div className="text-left flex-1">
-                    <div className="font-medium text-sm">{config.name}</div>
-                    <div className="text-xs text-gray-500 truncate">{config.description}</div>
+                    <div className="font-medium text-sm">{t(config.nameKey)}</div>
+                    <div className="text-xs text-gray-500 truncate">{t(config.descriptionKey)}</div>
                   </div>
                   {messageCount > 0 && (
                     <span className="bg-blue-500 text-white text-xs rounded-full px-2 py-1 ml-2">{messageCount}</span>

@@ -1,153 +1,85 @@
-from langchain_core.tools import tool 
-from dotenv import load_dotenv 
-from typing import Optional, Dict , List  , Any
-from pydantic import BaseModel , Field 
-import requests
-from src.utils.help import get_amadeus_token
-from duckduckgo_search import DDGS
-from bs4 import BeautifulSoup 
+from langchain_core.tools import tool
+from dotenv import load_dotenv
+from typing import Optional, Dict, List
+from pydantic import BaseModel, Field
 from langchain_tavily import TavilySearch
+import os
 
 load_dotenv()
 
 
+def _tavily(query: str, max_results: int = 5):
+    """Run Tavily search and return a flat list of {title,url,content} dicts."""
+    if not os.getenv("TAVILY_API_KEY", "").strip():
+        return []
+    try:
+        result = TavilySearch(max_results=max_results, topic="general").invoke(query)
+    except Exception:
+        return []
+    if isinstance(result, dict):
+        return result.get("results") or []
+    return result if isinstance(result, list) else []
+
+
 class HotelSearchInput(BaseModel):
-    city_code: str = Field(..., description="City IATA code, e.g., 'PAR' for Paris")
-    radius: str | int = Field(description="Maximum distance from the geographical coordinates express in defined units. The default unit is metric kilometer." , default="5")
-    
-    
+    city_code: str = Field(..., description="City name, e.g., 'Paris' or 'Tokyo'")
+    radius: str | int = Field(description="Unused; kept for compatibility.", default="5")
+
+
 class HotelOffer(BaseModel):
-    hotelids: str = Field(
-        description="Amadeus property codes on 8 chars. Mandatory parameter for a search by predefined list of hotels."
-    )
-    adults: int = Field(default=2, description="Number of adult guests (1-9) per room.")
-    checkInDate: str = Field(
-        description="Check-in date in format YYYY-MM-DD. Must not be in the past."
-    )
-    checkOutDate: str = Field(
-        description="Check-out date in format YYYY-MM-DD. Must be after checkInDate."
-    )
-    countryOfResidence: Optional[str] = Field(
-        default=None,
-        description="ISO 3166-1 code of the traveler's country of residence."
-    )
-    roomQuantity: int = Field(
-        default=1,
-        description="Number of rooms requested (1-9)."
-    )
-    priceRange: str = Field(
-        default="200-300",
-        description="Filter hotel offers by price per night interval (e.g., 200-300, -300, or 100)."
-    )
-    currency: str = Field(
-        default="USD",
-        description="Currency code in ISO 4217 format (e.g., USD, EUR)."
-    )
+    hotelids: str = Field(default="", description="City or hotel name to search, e.g. 'Paris'.")
+    adults: int = Field(default=2, description="Number of adult guests per room.")
+    checkInDate: str = Field(default="", description="Check-in date YYYY-MM-DD.")
+    checkOutDate: str = Field(default="", description="Check-out date YYYY-MM-DD.")
+    countryOfResidence: Optional[str] = Field(default=None, description="ISO country code of residence.")
+    roomQuantity: int = Field(default=1, description="Number of rooms.")
+    priceRange: str = Field(default="200-300", description="Nightly price range, e.g. '200-300'.")
+    currency: str = Field(default="USD", description="ISO 4217 currency code.")
 
 
-    
 @tool
 def search_hotels(input_data: HotelSearchInput) -> List[dict]:
-    """
-    Search for hotels offers using Amadeus API. Return a list of hotels max 10
-    """
-    url = "https://test.api.amadeus.com/v1/reference-data/locations/hotels/by-city"
-    token = get_amadeus_token()
-    headers = {"Authorization": f"Bearer {token}"}
-    params = {
-        "cityCode": input_data.city_code,
-        "radius": input_data.radius,
-    }
-
-    response = requests.get(url, headers=headers, params=params)
-    response.raise_for_status()
-    result = []
-    for item in response.json().get("data", []):
-        result.append({
-            "name": item.get("name" , "without name"),
-            "geo_code" : item.get("geoCode" , "no geocode") , 
-            'hotelId' : item.get("hotelId" , "no id") , 
-            'address' : item.get('address'), 
-            "distance" : str(item.get("distance").get("value")) +" " + item.get("distance").get("unit")
+    """Search real hotels in a city with prices via web search (Tavily)."""
+    q = f"best hotels in {input_data.city_code} prices nightly rating neighborhoods booking"
+    rows = _tavily(q, 10)
+    out = []
+    for r in rows[:10]:
+        out.append({
+            "name": r.get("title") or r.get("name") or "Unknown",
+            "url": r.get("url"),
+            "description": r.get("content"),
         })
-        
-    if len(result) > 10 : 
-        return result[:10]
-    
-    return result
+    return out
 
 
 @tool
 def get_hotel_offers(input_data: HotelOffer) -> List[Dict]:
-    """
-    Fetch hotel offers for given hotel IDs and criteria using Amadeus API.
+    """Get real hotel offers/prices via web search (Tavily)."""
+    dates = ""
+    if input_data.checkInDate and input_data.checkOutDate:
+        dates = f" for {input_data.checkInDate} to {input_data.checkOutDate}"
+    q = (
+        f"{input_data.hotelids} hotel room prices{dates} "
+        f"{input_data.priceRange} {input_data.currency} official site"
+    )
+    rows = _tavily(q, 5)
+    out = []
+    for r in rows:
+        out.append({
+            "hotel_name": input_data.hotelids,
+            "title": r.get("title"),
+            "url": r.get("url"),
+            "description": r.get("content"),
+            "source": "web search (Tavily) - verify price on official site",
+        })
+    return out
 
-    Args:
-        input_data (HotelOffer): Filter parameters for hotel search.
 
-    Returns:
-        List[Dict]: A list of available hotel offers with details.
-    """
-    url = "https://test.api.amadeus.com/v3/shopping/hotel-offers"
-    token = get_amadeus_token()
-    headers = {"Authorization": f"Bearer {token}"}
-
-    params : Dict[str , Any] = {
-        "hotelIds": input_data.hotelids,
-        "adults": input_data.adults,
-        "checkInDate": input_data.checkInDate,
-        "checkOutDate": input_data.checkOutDate,
-        "roomQuantity": input_data.roomQuantity,
-        "priceRange": input_data.priceRange,
-        "currency": input_data.currency,
-    }
-
-    if input_data.countryOfResidence:
-        params["countryOfResidence"] = input_data.countryOfResidence
-
+def tavily_search_tool(query: str, max_results: int = 5):
+    """General web search fallback (requires TAVILY_API_KEY)."""
+    if not os.getenv("TAVILY_API_KEY", "").strip():
+        return "TAVILY_API_KEY not set"
     try:
-        response = requests.get(url, headers=headers, params=params)
-        response.raise_for_status()  # Raises HTTPError for 4xx/5xx
-    except requests.exceptions.HTTPError as http_err:
-        try:
-            error_json = response.json()
-            print("API Error:", error_json.get("errors", [])[0].get("title", str(http_err)))
-        except Exception:
-            print("HTTP Error:", str(http_err))
-        return []
+        return TavilySearch(max_results=max_results, topic="general").invoke(query)
     except Exception as e:
-        print("Unexpected error:", str(e))
-        return []
-
-    data = response.json().get("data", [])
-    results = []
-
-    for hotel_offer in data:
-        hotel_info = hotel_offer.get("hotel", {})
-        offers = hotel_offer.get("offers", [])
-
-        for offer in offers:
-            results.append({
-                "hotel_name": hotel_info.get("name"),
-                "hotel_id": hotel_info.get("hotelId"),
-                "city_code": hotel_info.get("cityCode"),
-                "latitude": hotel_info.get("latitude"),
-                "longitude": hotel_info.get("longitude"),
-                "room_type": offer.get("room", {}).get("typeEstimated", {}).get("category"),
-                "bed_type": offer.get("room", {}).get("typeEstimated", {}).get("bedType"),
-                "description": offer.get("room", {}).get("description", {}).get("text"),
-                "price_total": offer.get("price", {}).get("total"),
-                "currency": offer.get("price", {}).get("currency"),
-                "cancellation_policy": offer.get("policies", {}).get("cancellation", {}).get("description", {}).get("text"),
-                "check_in": offer.get("checkInDate"),
-                "check_out": offer.get("checkOutDate"),
-                "booking_link": offer.get("self")
-            })
-
-    return results
-
-
-tavily_search_tool = TavilySearch(
-    max_results=5,
-    topic="general",
-) 
+        return f"Tavily search error: {e}"

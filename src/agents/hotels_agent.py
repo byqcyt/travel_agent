@@ -12,7 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import tools_condition, ToolNode
 from langgraph.types import Command
-from langchain_together import ChatTogether
+from src.utils.help import ChatDeepSeek
 from src.prompts.agents_prompts import HOTEL_AGENT_PROMPT
 from src.tools.hotels_tools import get_hotel_offers ,search_hotels , tavily_search_tool
 from src.utils.help import *
@@ -27,7 +27,7 @@ tools = [
 ]
  
 
-llm = ChatTogether(model_name=model_id , temperature=0.8 , max_tokens=8000)
+llm = ChatDeepSeek(model=model_id , temperature=0.8 , max_tokens=8000)
 assistant_runnable = HOTEL_AGENT_PROMPT | llm.bind_tools(tools)
 
 
@@ -49,18 +49,18 @@ hotel_builder.add_conditional_edges(
 hotel_builder.add_edge("tools", "assistant")
 hotel_builder.set_finish_point("assistant")
 
-memory = InMemorySaver()
-hotel_graph = hotel_builder.compile(checkpointer=memory)
+hotel_graph = hotel_builder.compile()
 
 
-def hotel_node(state:State) : 
-    results = hotel_graph.invoke(state) 
+def hotel_node(state: State):
+    results = hotel_graph.invoke({"messages": state["messages"]})
+    content = results["messages"][-1].content or ""
     return Command(
         update={
-            "messages" : state["messages"] + [
-                AIMessage(content=results["messages"][-1].content , name="hotel_node")
+            "messages": [
+                AIMessage(content=content, name="hotel_node")
             ]
-        } , 
+        },
         goto="supervisor"
     )
 

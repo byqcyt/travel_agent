@@ -1,51 +1,53 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException
 from langchain_core.messages import HumanMessage
 from src.agents.hotels_agent import hotel_graph
 from src.agents.agent_utils import State
-from langgraph.types import Command
+from src.utils.conversation_store import store
+from src.utils.memory import remember_async
 from datetime import datetime, timezone
+import traceback
 import uuid
 from pydantic import BaseModel
 
 
 class Inputs(BaseModel) : 
     query : str  
-    thread_id : str = Query(default=None) 
+    thread_id : str | None = None
     
     
 router = APIRouter()
 
-# In-memory storage: {thread_id: [messages]}
-hotel_conversations = {}
+AGENT = "hotels"
 
 @router.post("/search")
 async def search_hotels(input:Inputs):
-    thread_id = input.thread_id
-    if not thread_id:
-        thread_id = str(uuid.uuid4())
-        hotel_conversations[thread_id] = []
-    
-    messages = hotel_conversations.get(thread_id, [])
-    
-    messages.append(HumanMessage(content=input.query))
-    
+    thread_id = input.thread_id or str(uuid.uuid4())
+
+    messages = store.load(AGENT, thread_id)
+    human_message = HumanMessage(content=input.query, id=str(uuid.uuid4()))
+    messages.append(human_message)
+
     state = State(messages=messages)
-    config = {
-    "configurable": {
-        "thread_id": thread_id
-    }
-    }
-    
-    result = hotel_graph.invoke(state , config=config)
+    try:
+        result = hotel_graph.invoke(state)
+    except Exception as exc:
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Upstream service error ({type(exc).__name__}): {exc}. Please try again.",
+        )
+
     response_message = result["messages"][-1]
-    
-    messages.append(response_message)
-    hotel_conversations[thread_id] = messages
-    
+
+    store.append(AGENT, thread_id, human_message)
+    store.append(AGENT, thread_id, response_message)
+
+    remember_async(input.query)
+
     return {
         "response": response_message.content,
         "agent_id": "hotel",
         "thread_id": thread_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "messages_count": len(messages)
+        "messages_count": len(messages) + 1
     }

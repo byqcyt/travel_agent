@@ -33,3 +33,19 @@ dist/
 
 # MacOS files
 .DS_Store
+
+# SQLite local data (chat history, memory)
+data/
+
+# IDE / editor
+.idea/
+.vscode/
+
+# TypeScript build info
+*.tsbuildinfo
+
+# Ruff cache
+.ruff_cache/
+
+# Local automation notes
+.workbuddy/
