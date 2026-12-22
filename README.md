@@ -1,5 +1,10 @@
 # TravelMate AI 🌍✈️
 
+<p align="center">
+  <a href="README.md"><img src="https://img.shields.io/badge/Language-简体中文-red" alt="简体中文"></a>
+  <a href="README.en.md"><img src="https://img.shields.io/badge/Language-English-blue" alt="English"></a>
+</p>
+
 多智能体旅行助手：FastAPI + LangGraph 后端，Next.js 14 前端。用自然语言查航班、找酒店、逛目的地，带长期记忆和会话持久化。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
